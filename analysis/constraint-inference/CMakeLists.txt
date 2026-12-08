@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.16)
+project(EagerAnalysis LANGUAGES C CXX)
+
+set(EAGER_ANALYSIS_SOURCE EagerAnalysis.cpp CACHE STRING
+    "Checker source file used for this build")
+find_package(LLVM REQUIRED CONFIG)
+find_package(Clang REQUIRED CONFIG)
+add_library(EagerAnalysis MODULE ${EAGER_ANALYSIS_SOURCE})
+target_compile_features(EagerAnalysis PRIVATE cxx_std_17)
+target_include_directories(EagerAnalysis SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
+target_compile_definitions(EagerAnalysis PRIVATE ${LLVM_DEFINITIONS})
+set_target_properties(EagerAnalysis PROPERTIES PREFIX "")
+if(NOT LLVM_ENABLE_RTTI)
+  target_compile_options(EagerAnalysis PRIVATE -fno-rtti)
+endif()
