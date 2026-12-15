@@ -17,7 +17,6 @@ kernel builds, and experimental outputs are not included.
 | `analysis/constraint-inference/` | Clang Static Analyzer checker sources and their CMake build definition. |
 | `fuzzer/` | EAGER model export, Syzkaller targeted-corpus integration, build helpers, and campaign runners. |
 | `module-loading/` | Rootfs builders that load target modules with dependency ordering and boot-time verification. |
-| `provenance/` | SHA-256 checksums for the source files in this repository. |
 
 ## Analysis components
 
