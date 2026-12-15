@@ -1,0 +1,190 @@
+{
+  "schema": "eager-r3-runtime-fuzz-protocol-v1.4",
+  "status": "frozen_before_formal_model_candidate_replay_and_24h_fuzz",
+  "frozen_on": "2026-11-10",
+  "source_cohort": "experiments/r3/user-operation-cohort-frozen-v1.json",
+  "source_cohort_sha256": "93bce36f210f8a68e0ff1015adbb0592d0289ca87794440f37ba7559119b1235",
+  "versions": [
+    "android16-6.12",
+    "android15-6.6",
+    "android14-6.1",
+    "android14-5.15"
+  ],
+  "tools": {
+    "EAGER": "full implementation; generate only from its own recovered models",
+    "KSG": "user-provided checker as-is; no semantic extensions",
+    "SyzGen++": "public implementation as-is; resolve execution environment only",
+    "SyzSpec": "adaptation paused; existing calibration remains diagnostic"
+  },
+  "dynamic_set": [
+    {
+      "module": "rfkill",
+      "handler": "rfkill_fop_ioctl",
+      "operation": "ioctl",
+      "path": "/dev/rfkill",
+      "command": "0x40045202",
+      "valid_case": {
+        "field": "size",
+        "value": 8
+      },
+      "negative_cases": [
+        7,
+        256
+      ]
+    },
+    {
+      "module": "ppp_generic",
+      "handler": "ppp_ioctl",
+      "operation": "ioctl",
+      "path": "/dev/ppp",
+      "command": "0xc004743e",
+      "valid_case": {
+        "field": "unit",
+        "value": -1,
+        "argument": "pointer to int32"
+      },
+      "negative_case": {
+        "command": "0x4004743c",
+        "field": "unit",
+        "argument": "pointer to int32",
+        "expected_errno": 22
+      }
+    },
+    {
+      "module": "zram",
+      "handler_families": [
+        "hot_add_show",
+        "disksize_store",
+        "mem_limit_store"
+      ],
+      "operations": [
+        "read",
+        "write"
+      ],
+      "paths": [
+        "/sys/class/zram-control/hot_add",
+        "/sys/block/zram0/disksize",
+        "/sys/block/zram0/mem_limit"
+      ],
+      "valid_cases": [
+        {
+          "operation": "read",
+          "path": "/sys/class/zram-control/hot_add"
+        },
+        {
+          "operation": "write",
+          "path": "/sys/block/zram0/disksize",
+          "data": "4097\n",
+          "expected_readback": "8192\n"
+        },
+        {
+          "operation": "write",
+          "path": "/sys/block/zram0/mem_limit",
+          "data": "4096\n"
+        }
+      ],
+      "negative_case": {
+        "operation": "write",
+        "path": "/sys/block/zram0/disksize",
+        "data": "0\n",
+        "expected_errno": 22
+      }
+    }
+  ],
+  "candidate_budget": {
+    "slots_per_binding_per_seed": 100,
+    "seeds": [
+      103,
+      211,
+      307
+    ],
+    "model_source": "tool-native output plus the identical source-audited entry profile; no gold repair"
+  },
+  "fuzzing": {
+    "target_set": [
+      "rfkill",
+      "ppp_generic",
+      "zram"
+    ],
+    "duration_hours_per_replicate": 24,
+    "replicates": 3,
+    "coverage": "unique KCOV PCs within the three target modules",
+    "per_replicate": {
+      "guest_vcpus": 2,
+      "guest_memory_gib": 2,
+      "host_cpu_affinity_cores": 4
+    },
+    "platform": "QEMU ARM64 TCG with version-matched KCOV kernels and modules"
+  },
+  "exclusions": [
+    "Earlier PPP/RFKILL/ZRAM QEMU replays are environment calibration and do not enter formal counts.",
+    "SyzSpec receives no new adaptation or formal runtime run."
+  ],
+  "supersedes": "experiments/r3/runtime-fuzz-protocol-v1.3.json",
+  "candidate_input_provenance": {
+    "rule": "Candidate values and syscall sequences are generated only from each tool-native compiled model plus the common source-audited entry profile. The listed valid/negative cases are post-execution oracles only and must never seed, repair, or constrain candidates.",
+    "listed_values_role": "Independent post-execution oracle for replay validation only.",
+    "formal_candidate_budget": "100 model-generated inputs per binding for each fixed seed; failed construction and missing models consume slots; candidate outcomes require exact callback KCOV-PC evidence plus the declared kernel-acceptance condition."
+  },
+  "feasibility_runs_excluded": [
+    "experiments/r3/results/r3-eager-qemu-ppp-*",
+    "experiments/r3/results/r3-eager-qemu-rfkill-*",
+    "experiments/r3/results/r3-eager-qemu-zram-*",
+    "experiments/r3/results/r3-runtime-replay-v1/",
+    "experiments/r3/results/r3-runtime-replay-v1/",
+    "experiments/r3/results/r3-eager-qemu-ppp-signed-*",
+    "experiments/r3/results/r3-eager-qemu-rfkill-signed-*",
+    "experiments/r3/results/r3-eager-qemu-zram-signed-*",
+    "experiments/r3/results/r3-model-candidates-v1/",
+    "experiments/r3/results/r3-syz-manager-smoke-eager-a16/"
+  ],
+  "environment": {
+    "kernel_source": "exact pinned AOSP target source for each version",
+    "instrumentation": [
+      "CONFIG_KCOV=y",
+      "CONFIG_KCOV_INSTRUMENT_ALL=y",
+      "CONFIG_KCOV_ENABLE_COMPARISONS=y"
+    ],
+    "qemu_boot_support": [
+      "CONFIG_VIRTIO=y",
+      "CONFIG_VIRTIO_PCI=y",
+      "CONFIG_VIRTIO_BLK=y",
+      "CONFIG_VIRTIO_NET=y",
+      "CONFIG_EXT4_FS=y",
+      "CONFIG_DEVTMPFS=y",
+      "CONFIG_DEVTMPFS_MOUNT=y"
+    ],
+    "modules": "only exact-version KCOV modules, signed by each matching kernel build certificate",
+    "rootfs": "copied Buildroot ARM64 image with per-version modules and a source-preserving loader",
+    "acceleration": "QEMU TCG on x86_64 host",
+    "kernel_config_delta": [
+      "CONFIG_VIRTIO_PCI=y",
+      "CONFIG_VIRTIO_BLK=y",
+      "CONFIG_VIRTIO_NET=y",
+      "CONFIG_DEVTMPFS=y",
+      "CONFIG_DEVTMPFS_MOUNT=y"
+    ]
+  },
+  "candidate_validation": {
+    "schema": "eager-r3-model-candidate-replay-score-v2",
+    "handler_arrival": "KCOV_TRACE_PC must include a PC inside the exact callback function range, mapped from that exact-version module ELF symbol offset and /sys/module/<name>/sections/.text at runtime.",
+    "accepted_input": "ioctl returns 0; read returns a positive byte count; write returns the full submitted byte count.",
+    "semantic_pass": "Both the exact callback PC and the accepted-input condition must hold for a candidate slot.",
+    "separate_counts": [
+      "generated",
+      "executed",
+      "kernel_accepted",
+      "target_handler_hits",
+      "semantic_passes",
+      "unobserved_slots"
+    ],
+    "candidate_source": "Each candidate is generated from the tool-native model plus the frozen shared entry profile; the source-gold valid/negative examples are not used to construct candidates.",
+    "handler_symbols": {
+      "rfkill_fop_ioctl": "rfkill_fop_ioctl",
+      "ppp_ioctl": "ppp_ioctl",
+      "hot_add_show": "hot_add_show",
+      "disksize_store": "disksize_store",
+      "mem_limit_store": "mem_limit_store"
+    }
+  }
+}

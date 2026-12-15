@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.so
+*.o
+*.ko
+build/
+*.log
+*.ext4
+*.img
+*.tar.gz
+*.tgz

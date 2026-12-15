@@ -1,0 +1,266 @@
+--- a/pkg/fuzzer/cover.go
++++ b/pkg/fuzzer/cover.go
+@@ -17,10 +17,13 @@
+ 	newSignal signal.Signal // newly identified max signal
+ }
+ 
+-func newCover() *Cover {
++func newCover(name string, console bool) *Cover {
+ 	cover := new(Cover)
+-	stat.New("max signal", "Maximum fuzzing signal (including flakes)",
+-		stat.Graph("signal"), stat.LenOf(&cover.maxSignal, &cover.mu))
++	opts := []any{stat.Graph("signal"), stat.LenOf(&cover.maxSignal, &cover.mu)}
++	if console {
++		opts = append(opts, stat.Console)
++	}
++	stat.New(name, "Maximum fuzzing signal (including flakes)", opts...)
+ 	return cover
+ }
+ 
+--- a/pkg/fuzzer/fuzzer.go
++++ b/pkg/fuzzer/fuzzer.go
+@@ -26,6 +26,7 @@
+ 	Stats
+ 	Config *Config
+ 	Cover  *Cover
++	AllCover *Cover
+ 
+ 	ctx          context.Context
+ 	mu           sync.Mutex
+@@ -39,6 +40,7 @@
+ 	ctMu         sync.Mutex // TODO: use RWLock.
+ 	ctRegenerate chan struct{}
+ 
++	targetCorpusCalls map[string]struct{}
+ 	execQueues
+ }
+ 
+@@ -52,7 +54,7 @@
+ 	f := &Fuzzer{
+ 		Stats:  newStats(target),
+ 		Config: cfg,
+-		Cover:  newCover(),
++		Cover:  newCover("max signal", cfg.TargetCorpusCalls != nil),
+ 
+ 		ctx:         ctx,
+ 		rnd:         rnd,
+@@ -63,6 +65,13 @@
+ 		// regenerating the table, we don't want to repeat it right away.
+ 		ctRegenerate: make(chan struct{}),
+ 	}
++	if cfg.TargetCorpusCalls != nil {
++		f.AllCover = newCover("overall signal", true)
++		f.targetCorpusCalls = make(map[string]struct{}, len(cfg.TargetCorpusCalls))
++		for _, call := range cfg.TargetCorpusCalls {
++			f.targetCorpusCalls[call] = struct{}{}
++		}
++	}
+ 	f.execQueues = newExecQueues(f)
+ 	f.updateChoiceTable(nil)
+ 	go f.choiceTableUpdater()
+@@ -197,19 +206,32 @@
+ }
+ 
+ type Config struct {
+-	Debug          bool
+-	Corpus         *corpus.Corpus
+-	Logf           func(level int, msg string, args ...interface{})
+-	Snapshot       bool
+-	Coverage       bool
+-	FaultInjection bool
+-	Comparisons    bool
+-	Collide        bool
+-	EnabledCalls   map[*prog.Syscall]bool
+-	NoMutateCalls  map[int]bool
+-	FetchRawCover  bool
+-	NewInputFilter func(call string) bool
+-	PatchTest      bool
++	Debug             bool
++	Corpus            *corpus.Corpus
++	Logf              func(level int, msg string, args ...interface{})
++	Snapshot          bool
++	Coverage          bool
++	FaultInjection    bool
++	Comparisons       bool
++	Collide           bool
++	EnabledCalls      map[*prog.Syscall]bool
++	NoMutateCalls     map[int]bool
++	FetchRawCover     bool
++	TargetCorpusCalls []string
++	NewInputFilter    func(call string) bool
++	PatchTest         bool
++}
++
++func IsTargetCorpusProgram(p *prog.Prog, targetCorpusCalls map[string]struct{}) bool {
++	if targetCorpusCalls == nil {
++		return true
++	}
++	for call := range p.Calls {
++		if _, ok := targetCorpusCalls[p.CallName(call)]; ok {
++			return true
++		}
++	}
++	return false
+ }
+ 
+ func (fuzzer *Fuzzer) triageProgCall(p *prog.Prog, info *flatrpc.CallInfo, call int, triage *map[int]*triageCall) {
+@@ -217,6 +239,12 @@
+ 		return
+ 	}
+ 	prio := signalPrio(p, info, call)
++	if fuzzer.AllCover != nil {
++		fuzzer.AllCover.addRawMaxSignal(info.Signal, prio)
++	}
++	if !IsTargetCorpusProgram(p, fuzzer.targetCorpusCalls) {
++		return
++	}
+ 	newMaxSignal := fuzzer.Cover.addRawMaxSignal(info.Signal, prio)
+ 	if newMaxSignal.Empty() {
+ 		return
+--- a/pkg/fuzzer/job.go
++++ b/pkg/fuzzer/job.go
+@@ -173,6 +173,9 @@
+ 			return
+ 		}
+ 	}
++	if !IsTargetCorpusProgram(p, job.fuzzer.targetCorpusCalls) {
++		return
++	}
+ 	callName := p.CallName(call)
+ 	if !job.fuzzer.Config.NewInputFilter(callName) {
+ 		return
+@@ -274,6 +277,9 @@
+ 			// But also we already observed it and we know it's flaky, so at least doing
+ 			// cover.addRawMaxSignal for it looks useful.
+ 			prio := signalPrio(job.p, res, call)
++			if job.fuzzer.AllCover != nil {
++				job.fuzzer.AllCover.addRawMaxSignal(res.Signal, prio)
++			}
+ 			newMaxSignal := job.fuzzer.Cover.addRawMaxSignal(res.Signal, prio)
+ 			info.newSignal.Merge(newMaxSignal)
+ 			info.cover.Merge(res.Cover)
+--- a/pkg/mgrconfig/config.go
++++ b/pkg/mgrconfig/config.go
+@@ -171,6 +171,8 @@
+ 	// List of syscalls to test (optional). For example:
+ 	//	"enable_syscalls": [ "mmap", "openat$ashmem", "ioctl$ASHMEM*" ]
+ 	EnabledSyscalls []string `json:"enable_syscalls,omitempty"`
++	// Calls that mark a program as module-targeted for corpus feedback.
++	TargetCorpusCalls []string `json:"target_corpus_calls,omitempty"`
+ 	// List of system calls that should be treated as disabled (optional).
+ 	DisabledSyscalls []string `json:"disable_syscalls,omitempty"`
+ 	// List of syscalls that should not be mutated by the fuzzer (optional).
+--- a/syz-manager/manager.go
++++ b/syz-manager/manager.go
+@@ -572,6 +572,27 @@
+ 			mgr.disabledHashes[hash] = struct{}{}
+ 		}
+ 	}
++	if mgr.cfg.TargetCorpusCalls != nil {
++		targetCalls := make(map[string]struct{}, len(mgr.cfg.TargetCorpusCalls))
++		for _, call := range mgr.cfg.TargetCorpusCalls {
++			targetCalls[call] = struct{}{}
++		}
++		filtered := ret.Candidates[:0]
++		dropped := 0
++		ret.SeedCount = 0
++		for _, candidate := range ret.Candidates {
++			if !fuzzer.IsTargetCorpusProgram(candidate.Prog, targetCalls) {
++				dropped++
++				continue
++			}
++			filtered = append(filtered, candidate)
++			if candidate.Flags&fuzzer.ProgFromCorpus == 0 {
++				ret.SeedCount++
++			}
++		}
++		ret.Candidates = filtered
++		log.Logf(0, "target corpus: retained %v programs; filtered %v common-only programs", len(ret.Candidates), dropped)
++	}
+ 	// Let's favorize smaller programs, otherwise the poorly minimized ones may overshadow the rest.
+ 	sort.SliceStable(ret.Candidates, func(i, j int) bool {
+ 		return len(ret.Candidates[i].Prog.Calls) < len(ret.Candidates[j].Prog.Calls)
+@@ -1101,6 +1122,31 @@
+ 	if len(enabledSyscalls) == 0 {
+ 		return nil, fmt.Errorf("all system calls are disabled")
+ 	}
++	if mgr.cfg.TargetCorpusCalls != nil {
++		if len(mgr.cfg.TargetCorpusCalls) == 0 {
++			return nil, fmt.Errorf("target_corpus_calls is empty")
++		}
++		enabled := make(map[string]bool, len(enabledSyscalls))
++		for call := range enabledSyscalls {
++			enabled[call.Name] = true
++		}
++		active := make([]string, 0, len(mgr.cfg.TargetCorpusCalls))
++		var disabled []string
++		for _, call := range mgr.cfg.TargetCorpusCalls {
++			if enabled[call] {
++				active = append(active, call)
++			} else {
++				disabled = append(disabled, call)
++			}
++		}
++		if len(active) == 0 {
++			return nil, fmt.Errorf("no target corpus calls are enabled")
++		}
++		mgr.cfg.TargetCorpusCalls = active
++		if len(disabled) != 0 {
++			log.Logf(0, "target corpus: %d requested calls disabled by feature check: %v", len(disabled), disabled)
++		}
++	}
+ 	if mgr.mode.ExitAfterMachineCheck {
+ 		mgr.exit(mgr.mode.Name)
+ 	}
+@@ -1131,15 +1177,16 @@
+ 
+ 		rnd := rand.New(rand.NewSource(time.Now().UnixNano()))
+ 		fuzzerObj := fuzzer.NewFuzzer(context.Background(), &fuzzer.Config{
+-			Corpus:         mgr.corpus,
+-			Snapshot:       mgr.cfg.Snapshot,
+-			Coverage:       mgr.cfg.Cover,
+-			FaultInjection: features&flatrpc.FeatureFault != 0,
+-			Comparisons:    features&flatrpc.FeatureComparisons != 0,
+-			Collide:        true,
+-			EnabledCalls:   enabledSyscalls,
+-			NoMutateCalls:  mgr.cfg.NoMutateCalls,
+-			FetchRawCover:  mgr.cfg.RawCover,
++			Corpus:            mgr.corpus,
++			Snapshot:          mgr.cfg.Snapshot,
++			Coverage:          mgr.cfg.Cover,
++			FaultInjection:    features&flatrpc.FeatureFault != 0,
++			Comparisons:       features&flatrpc.FeatureComparisons != 0,
++			Collide:           true,
++			EnabledCalls:      enabledSyscalls,
++			NoMutateCalls:     mgr.cfg.NoMutateCalls,
++			FetchRawCover:     mgr.cfg.RawCover,
++			TargetCorpusCalls: mgr.cfg.TargetCorpusCalls,
+ 			Logf: func(level int, msg string, args ...interface{}) {
+ 				if level != 0 {
+ 					return
+--- /dev/null
++++ b/pkg/fuzzer/target_corpus_test.go
+@@ -0,0 +1,23 @@
++package fuzzer
++
++import (
++	"testing"
++
++	"github.com/google/syzkaller/prog"
++)
++
++func TestIsTargetCorpusProgram(t *testing.T) {
++	call := func(name string) *prog.Call { return &prog.Call{Meta: &prog.Syscall{Name: name}} }
++	targeted := &prog.Prog{Calls: []*prog.Call{call("openat$ppp"), call("ioctl$ppp")}}
++	commonOnly := &prog.Prog{Calls: []*prog.Call{call("getpid")}}
++	targets := map[string]struct{}{"ioctl$ppp": {}}
++	if !IsTargetCorpusProgram(targeted, targets) {
++		t.Fatal("targeted program was filtered")
++	}
++	if IsTargetCorpusProgram(commonOnly, targets) {
++		t.Fatal("common-only program entered the scored corpus")
++	}
++	if !IsTargetCorpusProgram(commonOnly, nil) {
++		t.Fatal("unset filter changed default behavior")
++	}
++}
